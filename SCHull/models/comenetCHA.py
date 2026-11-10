@@ -1,10 +1,10 @@
-from torch_cluster import radius_graph
+from ._compat import radius_graph
 from torch_geometric.nn import GraphConv, GraphNorm
 from torch_geometric.nn import inits
 
-from SCHull_features import angle_emb, torsion_emb
-
-from torch_scatter import scatter, scatter_min
+from .SCHull_features import angle_emb, torsion_emb
+from .SCHull_features import angle_emb_hull, torsion_emb_hull
+from ._compat import scatter, scatter_min
 
 from torch.nn import Embedding
 
@@ -12,7 +12,7 @@ import torch
 from torch import nn
 from torch import Tensor
 import torch.nn.functional as F
-
+from .leftnetCHA import get_angle_torsion
 import math
 from math import sqrt
 
@@ -21,7 +21,6 @@ try:
 except ImportError:
     sym = None
 
-device = torch.device('cuda' if torch.cuda.is_available() else 'cpu')
 
 def swish(x):
     return x * torch.sigmoid(x)
@@ -133,7 +132,7 @@ class EdgeGraphConv(GraphConv):
         return x_j if edge_weight is None else edge_weight * x_j
 
 
-class SimpleInteractionBlock(torch.nn.Module):
+class SimpleInteractionBlockCHA(torch.nn.Module):
     def __init__(
             self,
             hidden_channels,
@@ -142,31 +141,33 @@ class SimpleInteractionBlock(torch.nn.Module):
             num_spherical,
             num_layers,
             output_channels,
+            cha_rate,
+            cha_scale,
             act=swish,
-            iscovhull=False
+            act_hull = swish,
+            isangle_emb_hull=False,
     ):
-        super(SimpleInteractionBlock, self).__init__()
+        super(SimpleInteractionBlockCHA, self).__init__()
         self.act = act
-
+        self.act_hull = act_hull
+        self.cha_rate = cha_rate
         self.conv1 = EdgeGraphConv(hidden_channels, hidden_channels)
-
         self.conv2 = EdgeGraphConv(hidden_channels, hidden_channels)
-
-        self.lin1 = Linear(hidden_channels, hidden_channels)
-
-        self.lin2 = Linear(hidden_channels, hidden_channels)
-
-        self.lin_cat = Linear(2 * hidden_channels, hidden_channels)
-
+        self.conv_hull = EdgeGraphConv(hidden_channels, hidden_channels)
+        self.lin1 = Linear(hidden_channels, int(cha_scale*hidden_channels*cha_rate))
+        self.lin2 = Linear(hidden_channels, int(cha_scale*hidden_channels*cha_rate))
+        self.lin_hull = Linear(hidden_channels, 2*int(cha_scale*hidden_channels)-2*int(cha_scale*hidden_channels*cha_rate))
+        self.lin_cat = Linear(2*int(cha_scale*hidden_channels), hidden_channels)
+        self.isangle_emb_hull = isangle_emb_hull
         self.norm = GraphNorm(hidden_channels)
 
         # Transformations of Bessel and spherical basis representations.
-        if iscovhull:
-            self.lin_feature1 = TwoLayerLinear(3, middle_channels, hidden_channels)
-            self.lin_feature2 = TwoLayerLinear(2, middle_channels, hidden_channels)
+        if self.isangle_emb_hull:
+            self.lin_feature_hull = TwoLayerLinear(16, middle_channels, hidden_channels)
         else:
-            self.lin_feature1 = TwoLayerLinear(num_radial * num_spherical ** 2, middle_channels, hidden_channels)
-            self.lin_feature2 = TwoLayerLinear(num_radial * num_spherical, middle_channels, hidden_channels)
+            self.lin_feature_hull = TwoLayerLinear(7, middle_channels, hidden_channels)
+        self.lin_feature1 = TwoLayerLinear(num_radial * num_spherical ** 2, middle_channels, hidden_channels)
+        self.lin_feature2 = TwoLayerLinear(num_radial * num_spherical, middle_channels, hidden_channels)
 
         # Dense transformations of input messages.
         self.lin = Linear(hidden_channels, hidden_channels)
@@ -197,8 +198,12 @@ class SimpleInteractionBlock(torch.nn.Module):
 
         self.final.reset_parameters()
 
-    def forward(self, x, feature1, feature2, edge_index, batch):
+    def forward(self, x, 
+                feature1, feature2, edge_index, 
+                feature_hull_1, feature_hull_2, edge_index_hull,
+                batch):
         x = self.act(self.lin(x))
+
         feature1 = self.lin_feature1(feature1)
         h1 = self.conv1(x, edge_index, feature1)
         h1 = self.lin1(h1)
@@ -209,7 +214,13 @@ class SimpleInteractionBlock(torch.nn.Module):
         h2 = self.lin2(h2)
         h2 = self.act(h2)
 
-        h = self.lin_cat(torch.cat([h1, h2], 1))
+        feature_hull = torch.cat([feature_hull_1, feature_hull_2], dim=1)
+        feature_hull = self.lin_feature_hull(feature_hull)
+        h_hull = self.conv_hull(x, edge_index_hull, feature_hull)
+        h_hull = self.lin_hull(h_hull)
+        h_hull = self.act_hull(h_hull)
+
+        h = self.lin_cat(torch.cat([h1, h2, h_hull], 1))
 
         h = h + x
         for lin in self.lins:
@@ -224,6 +235,7 @@ class embHull(nn.Module):
             input_dim1 = 3,
             input_dim2 = 2,
             num_radial = 3,
+            hull_cos = True,
             num_spherical = 2,
             act = nn.Tanh()
     ):
@@ -231,10 +243,13 @@ class embHull(nn.Module):
         self.emb_f1 = Linear(input_dim1, num_radial * num_spherical ** 2)
         self.emb_f2 = Linear(input_dim2, num_radial * num_spherical)
         self.act = act
+        self.hull_cos = hull_cos
     
     def forward(self, r, h, edge_index):
         row, col = edge_index
         fea2 = torch.cat([r[row].unsqueeze(1), r[col].unsqueeze(1)], dim=1)
+        if self.hull_cos:
+            h[:,1:] = torch.cos(h[:,1:])
         fea1 = h
         #fea1 = self.act(self.emb_f1(h))
         #fea2 = self.act(self.emb_f2(fea2))
@@ -260,7 +275,7 @@ class mergeHull(nn.Module):
             h = self.act(h)
         return h
 
-class ComENet(nn.Module):
+class ComENetCHA(nn.Module):
     r"""
          The ComENet from the `"ComENet: Towards Complete and Efficient Message Passing for 3D Molecular Graphs" <https://arxiv.org/abs/2206.08515>`_ paper.
         
@@ -279,59 +294,52 @@ class ComENet(nn.Module):
             cutoff=5.0,
             num_layers=4,
             hidden_channels=256,
-            middle_channels=64,
+            middle_channels=128,
             out_channels=1,
-            num_radial=3,
-            num_spherical=2,
+            num_radial=6,
+            cha_rate = 0.5,
+            cha_scale = 1,
+            hull_cos = True,
+            num_spherical=3,
             num_output_layers=3,
-            iscovhull = True
+            isangle_emb_hull=False,
     ):
-        super(ComENet, self).__init__()
+        super(ComENetCHA, self).__init__()
         self.out_channels = out_channels
         self.cutoff = cutoff
         self.num_layers = num_layers
-        self.iscovhull = iscovhull
-        if iscovhull:
-            self.embhull = embHull(num_radial=num_radial, 
-                                    num_spherical=num_spherical)
-            self.mergehull = mergeHull(hidden_channels=hidden_channels)
+        self.cha_rate = cha_rate
+        self.embhull = embHull(num_radial=num_radial, 
+                                num_spherical=num_spherical,
+                                hull_cos=hull_cos)
         if sym is None:
             raise ImportError("Package `sympy` could not be found.")
 
         act = swish
         self.act = act
-
+        self.isangle_emb_hull = isangle_emb_hull
         self.feature1 = torsion_emb(num_radial=num_radial, num_spherical=num_spherical, cutoff=cutoff)
         self.feature2 = angle_emb(num_radial=num_radial, num_spherical=num_spherical, cutoff=cutoff)
-
+        self.feature_emb_hull = torsion_emb_hull(num_radial=1, 
+                                                 num_spherical=2)
+        self.angle_emb_hull = angle_emb_hull(num_radial=1, 
+                                            num_spherical=2)
         self.emb = EmbeddingBlock(hidden_channels, act)
 
         self.interaction_blocks = torch.nn.ModuleList(
             [
-                SimpleInteractionBlock(
+                SimpleInteractionBlockCHA(
                     hidden_channels,
                     middle_channels,
                     num_radial,
                     num_spherical,
                     num_output_layers,
                     hidden_channels,
+                    cha_rate,
+                    cha_scale,
                     act,
-                )
-                for _ in range(num_layers)
-            ]
-        )
-        if iscovhull:
-            self.interaction_blocks_hull = torch.nn.ModuleList(
-            [
-                SimpleInteractionBlock(
-                    hidden_channels,
-                    middle_channels,
-                    num_radial,
-                    num_spherical,
-                    num_output_layers,
-                    hidden_channels,
                     act,
-                    iscovhull = True
+                    isangle_emb_hull
                 )
                 for _ in range(num_layers)
             ]
@@ -365,8 +373,6 @@ class ComENet(nn.Module):
 
         # Embedding block.
         x = self.emb(z)
-        if self.iscovhull:
-            x_tilde = self.emb(z)
 
         # Calculate distances.
         _, argmin0 = scatter_min(dist, i, dim_size=num_nodes)
@@ -431,24 +437,24 @@ class ComENet(nn.Module):
 
         # Calculate angles.
         a = ((-pos_ji) * pos_in0).sum(dim=-1)
-        b = torch.cross(-pos_ji, pos_in0).norm(dim=-1)
+        b = torch.cross(-pos_ji, pos_in0, dim=-1).norm(dim=-1)
         theta = torch.atan2(b, a)
         theta[theta < 0] = theta[theta < 0] + math.pi
 
         # Calculate torsions.
         dist_ji = pos_ji.pow(2).sum(dim=-1).sqrt()
-        plane1 = torch.cross(-pos_ji, pos_in0)
-        plane2 = torch.cross(-pos_ji, pos_in1)
+        plane1 = torch.cross(-pos_ji, pos_in0, dim=-1)
+        plane2 = torch.cross(-pos_ji, pos_in1, dim=-1)
         a = (plane1 * plane2).sum(dim=-1)  # cos_angle * |plane1| * |plane2|
-        b = (torch.cross(plane1, plane2) * pos_ji).sum(dim=-1) / dist_ji
+        b = (torch.cross(plane1, plane2, dim=-1) * pos_ji).sum(dim=-1) / dist_ji
         phi = torch.atan2(b, a)
         phi[phi < 0] = phi[phi < 0] + math.pi
 
         # Calculate right torsions.
-        plane1 = torch.cross(pos_ji, pos_jref_j)
-        plane2 = torch.cross(pos_ji, pos_iref)
+        plane1 = torch.cross(pos_ji, pos_jref_j, dim=-1)
+        plane2 = torch.cross(pos_ji, pos_iref, dim=-1)
         a = (plane1 * plane2).sum(dim=-1)  # cos_angle * |plane1| * |plane2|
-        b = (torch.cross(plane1, plane2) * pos_ji).sum(dim=-1) / dist_ji
+        b = (torch.cross(plane1, plane2, dim=-1) * pos_ji).sum(dim=-1) / dist_ji
         tau = torch.atan2(b, a)
         tau[tau < 0] = tau[tau < 0] + math.pi
 
@@ -456,20 +462,40 @@ class ComENet(nn.Module):
         feature2 = self.feature2(dist, tau)
 
         # convex hull feature embedding
-        if self.iscovhull:
-            edge_index_hull, edge_attr_hull, r = data.edge_index_hull, data.edge_attr_hull, data.posr
-            feature_hull_1, feature_hull_2 = self.embhull(r, edge_attr_hull, edge_index_hull)
-            for interaction_block, interaction_block_hull in zip(self.interaction_blocks, self.interaction_blocks_hull):
-                x = interaction_block(x, feature1, feature2, edge_index, batch)
-                x = interaction_block_hull(x, feature_hull_1, 
-                                            feature_hull_2, edge_index_hull, batch)
-                # x_tilde = interaction_block_hull(x_tilde, feature_hull_1, 
-                #                                  feature_hull_2, edge_index_hull, batch)
-            # x = self.mergehull(x, x_tilde)
-
+        edge_index_hull, edge_attr_hull, r = data.edge_index_hull, data.edge_attr_hull, data.posr
+        # fea1_hull, fea2_hull = self.embhull(r, edge_attr_hull, edge_index_hull)
+        dist_hull = edge_attr_hull[:, 0]
+        vecs_hull = edge_attr_hull[:, 1:]
+        i_hull, j_hull = edge_index_hull
+        theta_hull, phi_hull, tau_hull = get_angle_torsion(edge_index = edge_index_hull,
+                                                            vecs = vecs_hull, 
+                                                            dist = dist_hull,
+                                                            num_nodes = z.size(0))
+        
+        if self.isangle_emb_hull:
+            fea1_hull = torch.cat([self.feature_emb_hull(dist_hull, theta_hull, phi_hull), 
+                                   self.angle_emb_hull(dist_hull, tau_hull[0]),
+                                   self.angle_emb_hull(dist_hull, tau_hull[1])], dim=1)
+            
+            fea2_hull = torch.cat([self.feature_emb_hull(r[i_hull].unsqueeze(1), theta_hull, phi_hull), 
+                                   self.angle_emb_hull(r[j_hull].unsqueeze(1), tau_hull[0]),
+                                   self.angle_emb_hull(r[j_hull].unsqueeze(1), tau_hull[1]),]
+                                   , dim=1)
         else:
-            for interaction_block in self.interaction_blocks:
-                x = interaction_block(x, feature1, feature2, edge_index, batch)
+            fea1_hull = torch.cat([dist_hull.unsqueeze(1),
+                                   theta_hull.unsqueeze(1),
+                                   phi_hull.unsqueeze(1),
+                                   tau_hull[0].unsqueeze(1),
+                                   tau_hull[1].unsqueeze(1)], dim=1)
+            fea2_hull = torch.cat([r[i_hull].unsqueeze(1), 
+                                   r[j_hull].unsqueeze(1)], dim=1)  
+
+
+        for interaction_block in self.interaction_blocks:
+            x = interaction_block(x, 
+                                feature1, feature2, edge_index, 
+                                fea1_hull, fea2_hull, edge_index_hull,
+                                batch)
         # Interaction blocks.
     
         for lin in self.lins:

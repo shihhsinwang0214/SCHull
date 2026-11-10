@@ -2,11 +2,11 @@ import torch
 from torch import nn
 from torch.nn import Linear, Embedding 
 from torch_geometric.nn.inits import glorot_orthogonal
-from torch_geometric.nn import radius_graph
-from torch_scatter import scatter
+from ._compat import radius_graph
+from ._compat import scatter
 from math import sqrt
-from torch_sparse import SparseTensor
-from dimenetpp_features import dist_emb, angle_emb
+from ._compat import in_edges
+from .dimenetpp_features import dist_emb, angle_emb
 
 try:
     import sympy as sym
@@ -28,34 +28,34 @@ def xyz_to_dat(pos, edge_index, num_nodes, use_torsion = False):
     # Calculate distances. # number of edges
     dist = (pos[i] - pos[j]).pow(2).sum(dim=-1).sqrt()
 
-    value = torch.arange(j.size(0), device=j.device)
-    adj_t = SparseTensor(row=i, col=j, value=value, sparse_sizes=(num_nodes, num_nodes))
-    adj_t_row = adj_t[j]
-    num_triplets = adj_t_row.set_value(None).sum(dim=1).to(torch.long)
+    # Incoming edges k->j of the source node j of every edge j->i
+    # (pure-PyTorch replacement for torch_sparse.SparseTensor).
+    adj_row, adj_col, adj_value = in_edges(j, edge_index, num_nodes)
+    num_triplets = torch.bincount(adj_row, minlength=j.size(0))
 
     # Node indices (k->j->i) for triplets.
     idx_i = i.repeat_interleave(num_triplets)
     idx_j = j.repeat_interleave(num_triplets)
-    idx_k = adj_t_row.storage.col()
+    idx_k = adj_col
     mask = idx_i != idx_k
     idx_i, idx_j, idx_k = idx_i[mask], idx_j[mask], idx_k[mask]
 
     # Edge indices (k-j, j->i) for triplets.
-    idx_kj = adj_t_row.storage.value()[mask]
-    idx_ji = adj_t_row.storage.row()[mask]
+    idx_kj = adj_value[mask]
+    idx_ji = adj_row[mask]
 
     # Calculate angles. 0 to pi
     pos_ji = pos[idx_i] - pos[idx_j]
     pos_jk = pos[idx_k] - pos[idx_j]
     a = (pos_ji * pos_jk).sum(dim=-1) # cos_angle * |pos_ji| * |pos_jk|
-    b = torch.cross(pos_ji, pos_jk).norm(dim=-1) # sin_angle * |pos_ji| * |pos_jk|
+    b = torch.cross(pos_ji, pos_jk, dim=-1).norm(dim=-1) # sin_angle * |pos_ji| * |pos_jk|
     angle = torch.atan2(b, a)
 
 
     if use_torsion:
         # Prepare torsion idxes.
-        idx_batch = torch.arange(len(idx_i),device=device)
-        idx_k_n = adj_t[idx_j].storage.col()
+        idx_batch = torch.arange(len(idx_i), device=pos.device)
+        _, idx_k_n, _ = in_edges(idx_j, edge_index, num_nodes)
         repeat = num_triplets
         num_triplets_t = num_triplets.repeat_interleave(repeat)[mask]
         idx_i_t = idx_i.repeat_interleave(num_triplets_t)
@@ -70,10 +70,10 @@ def xyz_to_dat(pos, edge_index, num_nodes, use_torsion = False):
         pos_ji = pos[idx_i_t] - pos[idx_j_t]
         pos_jk = pos[idx_k_n] - pos[idx_j_t]
         dist_ji = pos_ji.pow(2).sum(dim=-1).sqrt()
-        plane1 = torch.cross(pos_ji, pos_j0)
-        plane2 = torch.cross(pos_ji, pos_jk)
+        plane1 = torch.cross(pos_ji, pos_j0, dim=-1)
+        plane2 = torch.cross(pos_ji, pos_jk, dim=-1)
         a = (plane1 * plane2).sum(dim=-1) # cos_angle * |plane1| * |plane2|
-        b = (torch.cross(plane1, plane2) * pos_ji).sum(dim=-1) / dist_ji 
+        b = (torch.cross(plane1, plane2, dim=-1) * pos_ji).sum(dim=-1) / dist_ji 
         torsion1 = torch.atan2(b, a) # -pi to pi
         torsion1[torsion1<=0]+=2*PI # 0 to 2pi
         torsion = scatter(torsion1,idx_batch_t,reduce='min')
