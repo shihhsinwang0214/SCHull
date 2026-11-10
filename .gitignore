@@ -1,0 +1,12 @@
+__pycache__/
+*.py[cod]
+*.egg-info/
+build/
+dist/
+.ipynb_checkpoints/
+.pytest_cache/
+# datasets / checkpoints produced by the examples
+data/
+dataset/
+runs/
+*.pt

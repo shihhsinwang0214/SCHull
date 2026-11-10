@@ -1,0 +1,49 @@
+[build-system]
+requires = ["setuptools>=64"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "SCHull"
+dynamic = ["version"]
+description = "Sparse, connected and rigid graph construction for 3D molecules and point clouds (ICLR 2025)"
+readme = "README.md"
+license = { file = "LICENSE" }
+authors = [
+    { name = "Shih-Hsin Wang" },
+    { name = "Yuhao Huang" },
+]
+requires-python = ">=3.9"
+dependencies = [
+    "numpy>=1.21",
+    "scipy>=1.7",
+]
+keywords = ["graph neural networks", "molecules", "convex hull", "geometric deep learning", "equivariance"]
+classifiers = [
+    "Programming Language :: Python :: 3",
+    "License :: OSI Approved :: MIT License",
+    "Topic :: Scientific/Engineering :: Chemistry",
+    "Topic :: Scientific/Engineering :: Artificial Intelligence",
+]
+
+[project.optional-dependencies]
+# SCHullTransform for PyTorch Geometric
+pyg = ["torch>=1.13", "torch_geometric>=2.3"]
+# the GNN backbones in SCHull.models (sympy builds the spherical bases)
+models = ["torch>=1.13", "torch_geometric>=2.3", "sympy"]
+# examples / tutorials
+examples = ["torch>=1.13", "torch_geometric>=2.3", "sympy", "matplotlib", "tqdm", "scikit-learn", "jupyter"]
+dev = ["pytest", "torch>=1.13", "torch_geometric>=2.3", "sympy"]
+
+[project.urls]
+Homepage = "https://github.com/shihhsinwang0214/SCHull"
+Paper = "https://openreview.net/forum?id=OIvg3MqWX2"
+Issues = "https://github.com/shihhsinwang0214/SCHull/issues"
+
+[tool.setuptools.dynamic]
+version = { attr = "SCHull._version.__version__" }
+
+[tool.setuptools.packages.find]
+include = ["SCHull*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
