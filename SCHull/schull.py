@@ -1,8 +1,20 @@
+"""Legacy SCHull implementation (as used for the ICLR 2025 experiments).
+
+This module is kept unchanged in behaviour so that preprocessed datasets and
+trained checkpoints stay reproducible. For new code prefer
+:func:`SCHull.schull_graph`, which
+
+* never drops atoms (indices always refer to your input),
+* merges points that lie on the same ray up to a tolerance, and
+* treats planar molecules as a polygon, which makes the graph rotation
+  invariant for planar inputs as well.
+
+On generic (non-planar, nothing at the centroid) inputs both give identical
+edges and edge features.
+"""
 from abc import ABCMeta
-import ast
-import torch
+
 import numpy as np
-import sys
 from scipy.spatial import ConvexHull
 
 class Qhull(metaclass=ABCMeta):
@@ -72,6 +84,20 @@ class Molecule:
         self.z = cat_data
 
 class SCHull(metaclass=ABCMeta):
+    """Legacy SCHull graph builder.
+
+    Example
+    -------
+    >>> import numpy as np
+    >>> from SCHull import SCHull
+    >>> pos = np.random.rand(10, 3) * 10
+    >>> z = np.zeros(10, dtype=int)
+    >>> pos_c, z_c, edge_index, edge_attr, radial = SCHull().get_schull(pos, z)
+
+    See :meth:`get_schull` for the meaning of the outputs. New code should use
+    :func:`SCHull.schull_graph` instead.
+    """
+
     def __init__(self, tol=1e-2, *args, **kwargs):
         super().__init__()
         self.tol = tol
@@ -107,7 +133,7 @@ class SCHull(metaclass=ABCMeta):
 
 
     def check_type(self, data, *args, **kwargs):
-        if isinstance(data, torch.Tensor):
+        if hasattr(data, "detach"):  # torch.Tensor (torch is optional)
             return data.detach().cpu().numpy()
         elif isinstance(data, np.ndarray):
             return data
@@ -126,9 +152,7 @@ class SCHull(metaclass=ABCMeta):
             proj_index_record[key[k]] = []
         for k in range(len(key)):
             proj_index_record[key[k]].append(k)
-        ### modified by hyh ###
-        
-            
+
         encoding = {}
         dists_hash = {}
         for val in set(key):
@@ -170,7 +194,6 @@ class SCHull(metaclass=ABCMeta):
         #     recover_adj_list_2[key].sort()
         return recover_adj_list_2
     
-    ### modified by hyh ###
     def get_merged_edge_index(self,
                               adj_list,
                               shell_data_proj_id_rcrd,
@@ -254,60 +277,54 @@ class SCHull(metaclass=ABCMeta):
         return attr_arr
 
     def get_schull(self, data, cat_data, data_edge_index=None, *args, **kwargs):
+        """Build the SCHull graph of one molecule (legacy behaviour).
 
-        data = self.check_type(data) # Assert Type
-        data = self.align_center(data) # Assert Centered
+        Parameters
+        ----------
+        data : np.ndarray or torch.Tensor, shape (N, 3)
+            Atom positions.
+        cat_data : np.ndarray, shape (N,)
+            Atom types (only filtered alongside ``data``; not used for edges).
+
+        Returns
+        -------
+        pos : np.ndarray, shape (M, 3)
+            Positions **centered at the centroid**, with atoms closer than
+            ``tol`` to the centroid removed (so ``M <= N``).
+        atom_types : np.ndarray, shape (M,)
+            ``cat_data`` with the same atoms removed.
+        edge_index : list of two lists, shape (2, E)
+            Directed SCHull edges, indexing into the returned ``pos``
+            (not the input!). Both directions are included.
+        edge_attr : list, shape (E, 4)
+            ``[|u_t - u_s|, (u_t - u_s)_x, (u_t - u_s)_y, (u_t - u_s)_z]``
+            where ``u`` are unit directions from the centroid.
+        radial : list, shape (M,)
+            Distance of each returned atom to the centroid.
+        """
+        data = self.check_type(data)  # Assert Type
+        data = self.align_center(data)  # Assert Centered
         indices = np.linalg.norm(data, axis=1) > self.tol
-        original_data = data.copy()
-        original_cat = cat_data.copy()
         data = data[indices]
         cat_data = cat_data[indices]
 
-        ### In order to debug, intentionally make two points proj into one 
-        # data[1] = data[0].copy() * 2
-        ### modified by hyh ###
-        
         # PROJECT ONTO SPHERE
-        ### modified by hyh ###
-        dist_hash, r_encoding, shell_data, shell_data_proj_id_rcrd,  shell_data_proj_id_rcrd_rvrs= self.project_sphere(data, 
-                                                                                                                        cat_data, 
-                                                                                                                        *args, 
-                                                                                                                        **kwargs)
+        dist_hash, r_encoding, shell_data, shell_data_proj_id_rcrd, shell_data_proj_id_rcrd_rvrs = \
+            self.project_sphere(data, cat_data, *args, **kwargs)
 
-
-        
         # GET CONVEX HULL
         shell_rank = np.linalg.matrix_rank(shell_data, tol=self.tol)
         shell_n = shell_data.shape[0]
         shell_graph = self.chull.get_chull_graph(shell_data, shell_rank, shell_n)
 
-
-        # bool_lst = [i in shell_graph for i in range(shell_n)]
-        # if not all(bool_lst):
-        #     false_values = [i for i, x in enumerate(bool_lst) if not x]
-        #     shell_data = np.delete(shell_data, false_values, axis=0)
-        #     # PROJECT ONTO SPHERE
-        #     ### modified by hyh ###
-        #     dist_hash, r_encoding, shell_data, _ = self.project_sphere(shell_data, cat_data, 
-        #                                                                *args, **kwargs)
-        #     cat_hash, cat_encoding = self.categorical_encoding(data, cat_data)
-            
-        #     # GET CONVEX HULL
-        #     shell_rank = np.linalg.matrix_rank(shell_data, tol=self.tol)
-        #     shell_n = shell_data.shape[0]
-        #     shell_graph = self.chull.get_chull_graph(shell_data, shell_rank, shell_n)
-
-        # bool_lst = [i in shell_graph for i in range(shell_n)]
-        # assert all(bool_lst), 'Convex Hull is not correct'
-
         # GET GEOMETRIC ENCODING
         adj_list = build_adjacency_list(shell_graph)
 
-        s_feature = self.get_hull_geometric_info(shell_data, 
-                                                 adj_list, 
-                                                 shell_rank, 
+        s_feature = self.get_hull_geometric_info(shell_data,
+                                                 adj_list,
+                                                 shell_rank,
                                                  )
-        
+
         rcvr_adj_list = self.get_recover_adj(adj_list, shell_data_proj_id_rcrd)
 
         edge_index_hull = self.adj_arr(rcvr_adj_list)
@@ -316,7 +333,5 @@ class SCHull(metaclass=ABCMeta):
                                             shell_data_proj_id_rcrd_rvrs,
                                             edge_index_hull)
         radial_arr = self.get_radial_arr(data)
-    
+
         return data, cat_data, edge_index_hull, edge_attr_hull, radial_arr
-
-
