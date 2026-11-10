@@ -15,7 +15,7 @@ by [Shih-Hsin Wang](https://shihhsinwang0214.github.io/persnoal_website/)\*, Yuh
 sphere, and take the convex hull of the projected points. The hull edges are the SCHull
 edges. The graph is
 
-* **sparse**: at most `3N − 6` edges, so it grows linearly with the number of atoms;
+* **sparse**: at most `3N − 6` edges for atoms in general position, so it grows linearly with the number of atoms;
 * **connected**: every atom (except one sitting exactly on the centroid) is reached, however far apart the atoms are;
 * **rigid**: together with each atom's distance to the centroid, the edges determine the geometry up to rotations and reflections;
 * **E(3)-invariant**: rotating, reflecting or translating the input gives the same graph.
