@@ -13,116 +13,106 @@ by [Shih-Hsin Wang](https://shihhsinwang0214.github.io/persnoal_website/)\*, Yuh
 
 **How it works.** Center the molecule at its centroid, project every atom onto the unit
 sphere, and take the convex hull of the projected points. The hull edges are the SCHull
-edges. The graph is
+edges (Sec. 3.1). The graph is
 
-* **sparse**: at most `3N − 6` edges for atoms in general position, so it grows linearly with the number of atoms;
-* **connected**: every atom (except one sitting exactly on the centroid) is reached, however far apart the atoms are;
-* **rigid**: together with each atom's distance to the centroid, the edges determine the geometry up to rotations and reflections;
-* **E(3)-invariant**: rotating, reflecting or translating the input gives the same graph.
+* **sparse**: at most `3N − 6` edges for atoms in general position (Prop. 3.1);
+* **connected**: every atom is reached, however far apart the atoms are (Cor. 3.2, App. D);
+* **rigid**: edge lengths, dihedral angles and distances to the centroid determine the
+  geometry up to rotations and reflections (Thm. 3.6);
+* **invariant**: rotating, reflecting, translating or reordering the atoms gives the same graph.
 
-The paper adds SCHull edges to SchNet, DimeNet++, SphereNet, ComENet and LEFTNet. All of
-these models, with and without SCHull, are included in `SCHull.models`.
+SCHull is a graph *construction*, like a radius graph or a kNN graph. You can add it to
+any 3D GNN, which is what the paper does (Sec. 3.4).
 
 ---
 
 ## Installation
 
 ```bash
-# graph construction only (needs just numpy + scipy)
+# graph construction only (numpy + scipy)
 pip install "git+https://github.com/shihhsinwang0214/SCHull.git"
 
-# + PyTorch Geometric transform and the GNN models
+# + PyTorch / PyTorch Geometric helpers and the GNN models
 pip install torch            # pick the build for your machine: https://pytorch.org
 pip install "SCHull[models] @ git+https://github.com/shihhsinwang0214/SCHull.git"
 ```
 
-From a clone:
-
-```bash
-git clone https://github.com/shihhsinwang0214/SCHull.git
-cd SCHull
-pip install -e ".[models]"      # or ".[dev]" to also run the tests
-```
-
-You do **not** need `torch_scatter`, `torch_sparse`, `torch_cluster` or `pyg-lib`, whose
-wheels must match your exact PyTorch/CUDA version. `torch_scatter` and `torch_cluster` are
-used automatically if they are installed (giving bit-identical results to the original
-code), and pure-PyTorch implementations are used otherwise.
+No `torch_scatter`, `torch_sparse`, `torch_cluster` or `pyg-lib` needed. These wheels must
+match your exact PyTorch/CUDA version. `torch_scatter` and `torch_cluster` are used if they
+are installed, and pure-PyTorch code is used otherwise.
 
 ---
 
 ## Quick start
 
-### 1. Build the graph (NumPy)
+Pick the level you need.
+
+### 1. The graph and the paper's features (NumPy)
 
 ```python
-from SCHull import schull_graph
+import SCHull
 from SCHull.molecules import load_molecule   # a few bundled example molecules
 
-z, pos = load_molecule("aspirin")             # pos: (N, 3) array, e.g. in Angstrom
-edge_index, edge_attr, radial = schull_graph(pos)
+z, pos = load_molecule("aspirin")             # pos: (N, 3), e.g. in Angstrom
+g = SCHull.build(pos)
 
-edge_index.shape   # (2, 114): directed edges, both directions included
-edge_attr.shape    # (114, 4)
-radial.shape       # (21,)
+g.edge_index    # (2, 114) directed edges, both directions, indices = rows of pos
+g.distance      # (114,)   |x_t - x_s|                       Eq. (5)
+g.dihedral      # (114,)   dihedral angle of the hull at the edge, in [0, pi]   Eq. (5)
+g.radial        # (21,)    |x_i - centroid|                  Eq. (5)
+g.kind          # (114,)   0 hull edge, 1 same-ray link, 2 center link (App. D)
 ```
 
-`pos` can be a NumPy array or a torch tensor (one molecule at a time). The result is a
-named tuple, so `g = schull_graph(pos)` followed by `g.edge_index`, `g.edge_attr`, `g.radial`
-also works.
+### 2. One line in any PyTorch model
 
-| output | shape | dtype | meaning |
-|---|---|---|---|
-| `edge_index` | `(2, E)` | int64 | `[source; target]`, symmetric, indices refer to the rows of `pos` |
-| `edge_attr` | `(E, 4)` | float64 | `[‖u_t − u_s‖, (u_t − u_s)_x, (u_t − u_s)_y, (u_t − u_s)_z]`, where `u` is the unit direction of an atom from the centroid |
-| `radial` | `(N,)` | float64 | `‖x_i − centroid‖` |
-
-### 2. Use it with PyTorch Geometric
-
-`SCHullTransform` adds the SCHull graph to a `torch_geometric.data.Data` object:
+`schull_graph` is used like `torch_geometric.nn.radius_graph`:
 
 ```python
-import torch
-from torch_geometric.data import Data
-from SCHull import SCHullTransform
-
-data = Data(z=torch.as_tensor(z), pos=torch.as_tensor(pos, dtype=torch.float32))
-data = SCHullTransform()(data)
-# Data(pos=[21, 3], z=[21], edge_index_hull=[2, 114], edge_attr_hull=[114, 4], posr=[21], posc=[21, 3])
+edge_index = SCHull.schull_graph(pos, batch)
+# Sec. 3.4: a small radius graph plus SCHull
+edge_index, is_schull = SCHull.schull_radius_graph(pos, r=2.0, batch=batch)
 ```
 
-| attribute added | shape | meaning |
-|---|---|---|
-| `edge_index_hull` | `(2, E)` | SCHull edges (batched correctly by PyG) |
-| `edge_attr_hull` | `(E, 4)` | same as `edge_attr` above |
-| `posr` | `(N,)` | distance to the centroid |
-| `posc` | `(N, 3)` | positions centered at the centroid |
+Models that take an `interaction_graph`, such as PyG's SchNet, need no other change:
 
-Use it as a `pre_transform` so the hulls are computed once and cached with the dataset:
+```python
+from torch_geometric.nn.models import SchNet
+
+model = SchNet(cutoff=2.0, interaction_graph=SCHull.SCHullInteractionGraph(cutoff=2.0))
+energy = model(batch.z, batch.pos, batch.batch)
+```
+
+### 3. Cache the graphs for training
+
+Convex hulls are computed on the CPU, about 1 ms per QM9 molecule. Compute them once with
+a `pre_transform`:
 
 ```python
 from torch_geometric.datasets import QM9
 from torch_geometric.loader import DataLoader
 
-dataset = QM9("data/QM9", pre_transform=SCHullTransform())
+dataset = QM9("data/QM9", pre_transform=SCHull.SCHullTransform())
 loader = DataLoader(dataset[:110_000], batch_size=32, shuffle=True)
 ```
 
-### 3. Train a model with SCHull edges
+The transform adds `schull_index`, `schull_wing_index`, `schull_kind`, `schull_dist`,
+`schull_dihedral` and `posr`. PyG offsets the index attributes correctly when it batches
+molecules. `SCHull.schull_features(pos, schull_index, schull_wing_index, batch)` recomputes
+the Eq. (5) features from `pos`, differentiably, for models trained on forces.
+
+### 4. The paper's models
 
 ```python
 from SCHull.models import SchNetCHA
 
 model = SchNetCHA(cutoff=5.0, num_layers=4, hidden_channels=128)
-optimizer = torch.optim.Adam(model.parameters(), lr=5e-4)
-
 for batch in loader:
     pred = model(batch).squeeze(-1)              # one prediction per molecule
-    loss = (pred - batch.y[:, 7]).abs().mean()   # QM9 target 7 = U0
-    optimizer.zero_grad()
-    loss.backward()
-    optimizer.step()
+    loss = (pred - batch.y[:, 4]).abs().mean()   # QM9 target 4 = HOMO-LUMO gap
 ```
+
+The `*CHA` models read `schull_index` if the dataset has it, and otherwise build the
+graph on the fly.
 
 ---
 
@@ -130,10 +120,10 @@ for batch in loader:
 
 | notebook | what you learn |
 |---|---|
-| [`tutorials/01_schull_basics.ipynb`](tutorials/01_schull_basics.ipynb) | build and plot the graph; check that it is sparse, connected, invariant and rigid; special cases |
-| [`tutorials/02_pyg_and_models.ipynb`](tutorials/02_pyg_and_models.ipynb) | `SCHullTransform`, batching, QM9/MD17, training a `*CHA` model end to end |
+| [`tutorials/01_schull_basics.ipynb`](tutorials/01_schull_basics.ipynb) | build and plot the graph; check that it is sparse, connected, invariant and rigid; the special cases |
+| [`tutorials/02_pyg_and_models.ipynb`](tutorials/02_pyg_and_models.ipynb) | add SCHull to an existing model in one line, cache it with `SCHullTransform`, train a `*CHA` model |
 
-Both notebooks are stored with their outputs, so you can read them on GitHub without running anything.
+Both notebooks are stored with their outputs, so you can read them on GitHub.
 
 ---
 
@@ -147,66 +137,49 @@ Both notebooks are stored with their outputs, so you can read them on GitHub wit
 | ComENet | `ComENet` | `ComENetCHA` | [Wang et al. 2022](https://arxiv.org/abs/2206.08515) |
 | LEFTNet | `LEFTNet` | `LEFTNetCHA` | [Du et al. 2023](https://arxiv.org/abs/2304.04757) |
 
-```python
-from SCHull.models import get_model
-model = get_model("LEFTNetCHA", cutoff=5.0, num_layers=4, hidden_channels=128)
-```
+"CHA" stands for *convex-hull augmented*. The model passes messages on the radius graph
+and on the SCHull graph, and `cha_rate` (default 0.5) sets the share of the radius-graph
+branch. Every model is called as `model(batch)` and returns `(num_graphs, out_channels)`.
+`get_model("leftnetcha", ...)` builds any of them by name. The baselines follow
+[DIG](https://github.com/divelab/DIG) and the LEFTNet reference code.
 
-"CHA" stands for *convex-hull augmented*: the model passes messages on the usual radius
-graph **and** on the SCHull graph, and mixes the two with `cha_rate` (the share of the
-radius-graph branch, default 0.5). Every model is called as `model(batch)` and returns a
-tensor of shape `(num_graphs, out_channels)`. The `*CHA` models need the attributes added
-by `SCHullTransform`; the baselines only need `z`, `pos` and `batch`.
-
-The baseline implementations follow [DIG](https://github.com/divelab/DIG) and the LEFTNet
-reference code.
+The protein models of the paper (ProNet, GVP-GNN, SEGNN, MACE) are in
+[`experiments/proteins`](experiments/proteins).
 
 ---
 
-## Things worth knowing
+## How the special cases are handled
 
-* **Atoms on the centroid.** An atom within `tol` (default 0.01) of the centroid, such as
-  the carbon of CH₄, has no direction and gets no SCHull edge. It stays in the graph with
-  its original index; the models still reach it through their radius graph.
-* **Planar molecules** (e.g. benzene): the projected points lie on a great circle and the
-  hull is a polygon, so every atom has two SCHull neighbours.
-* **Atoms on the same ray** from the centroid (directions closer than `merge_tol`, default
-  1e-6) share their neighbours and are not connected to each other.
-* **Linear molecules** (e.g. CO₂): the first `edge_attr` column is 0, a convention kept from
-  the original code.
-* **Forces.** The hull features are precomputed, so they are constants with respect to
-  `pos` under autograd. `LEFTNetCHA(pos_require_grad=True)` predicts forces with its own
-  output head, as in the paper's MD17 experiments.
-* **Speed.** Building the graph takes about 1 ms for a QM9-sized molecule on one CPU core
-  (a few minutes for all of QM9). With `pre_transform` it is done once and cached.
+| case | rule | source |
+|---|---|---|
+| atom on the centroid (e.g. C in CH₄) | connected to its nearest neighbour(s) | App. D |
+| several atoms on one ray | the farthest represents the ray in the hull; the others connect to it | App. D |
+| planar molecule | the hull is a polygon; dihedral angles are 0 | App. E |
+| collinear molecule | the two rays are connected | this package |
+| hull faces with 4+ corners (symmetric molecules) | Qhull's triangulation is undone: only true polytope edges are kept | this package |
+
+The tolerances (`center_tol`, `ray_tol`, `coplanar_tol`) are relative. Their defaults
+only catch cases that are degenerate up to floating-point error. Every `SCHull.build`
+result reports what happened in `g.info`.
 
 ---
 
-## Migrating from version 0.1
+## Reproducing the paper
 
-Old code keeps working:
+The code used for the paper's experiments is kept, with the same output:
 
 ```python
 from SCHull import SCHull
-pos_c, z_c, edge_index, edge_attr, radial = SCHull().get_schull(pos, z)
+pos_c, z_c, edge_index, edge_attr, radial = SCHull().get_schull(pos, z)   # molecules (QM9, MD17)
+pos_c, pos_unit, edge_index = SCHull().get_schull_unit(pos)              # proteins (SCHull4Science)
 ```
 
-`SCHull.get_schull` is the implementation used for the paper's experiments and is kept
-unchanged, so existing preprocessed datasets stay reproducible. On generic inputs it gives
-exactly the same edges as `schull_graph`. The differences:
-
-| | `SCHull().get_schull` (legacy) | `schull_graph` (new) |
-|---|---|---|
-| atoms on the centroid | removed; remaining atoms are re-indexed | kept, no SCHull edge |
-| returned positions | centered copy | not returned (your input is unchanged) |
-| planar molecules | Qhull adds diagonals that depend on the orientation | polygon (invariant) |
-| atoms on the same ray | merged only if the directions are bit-identical | merged up to `merge_tol` |
-| output types | Python lists | NumPy arrays |
-
-Other changes: the models moved from `models/` to `SCHull.models` (use
-`from SCHull.models import SchNetCHA` instead of adding `models/` to `sys.path`), and
-`md17_dataset.py` moved to [`examples/`](examples/md17_dataset.py). See the
-[changelog](CHANGELOG.md).
+On generic inputs these give the same edges as `SCHull.build`. They differ on the special
+cases above: the legacy code drops atoms on the centroid, does not connect atoms on the same
+ray to each other, and keeps Qhull's diagonals. Experiment code is in
+[`experiments/`](experiments). Version 0.3 also fixed the local-frame angles of the `*CHA`
+models, so retrained models will differ slightly from the published numbers (see the
+[changelog](CHANGELOG.md)).
 
 ---
 
