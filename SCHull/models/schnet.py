@@ -2,8 +2,8 @@ from math import pi as PI
 import torch
 import torch.nn.functional as F
 from torch.nn import Embedding, Sequential, Linear
-from ._compat import scatter
-from ._compat import radius_graph
+from .._compat import scatter
+from .._compat import radius_graph
 
 
 class update_e(torch.nn.Module):

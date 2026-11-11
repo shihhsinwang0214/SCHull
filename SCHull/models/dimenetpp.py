@@ -2,10 +2,10 @@ import torch
 from torch import nn
 from torch.nn import Linear, Embedding 
 from torch_geometric.nn.inits import glorot_orthogonal
-from ._compat import radius_graph
-from ._compat import scatter
+from .._compat import radius_graph
+from .._compat import scatter
 from math import sqrt
-from ._compat import in_edges
+from .._compat import in_edges
 from .dimenetpp_features import dist_emb, angle_emb
 
 try:

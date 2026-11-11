@@ -2,8 +2,9 @@ from math import pi as PI
 import torch
 import torch.nn.functional as F
 from torch.nn import Embedding, Sequential, Linear
-from ._compat import scatter
-from ._compat import radius_graph
+from ._inputs import centered_pos, hull_inputs
+from .._compat import scatter
+from .._compat import radius_graph
 from .SCHull_features import angle_emb_hull, torsion_emb_hull
 from .leftnetCHA import get_angle_torsion
 
@@ -244,7 +245,7 @@ class SchNetCHA(torch.nn.Module):
 
         v = self.init_v(z)
         # convex hull feature embedding
-        edge_index_hull, edge_attr_hull, r = batch_data.edge_index_hull, batch_data.edge_attr_hull, batch_data.posr
+        edge_index_hull, edge_attr_hull, r = hull_inputs(batch_data)
         # fea1_hull, fea2_hull = self.embhull(r, edge_attr_hull, edge_index_hull)
         dist_hull = edge_attr_hull[:, 0]
         vecs_hull = edge_attr_hull[:, 1:]

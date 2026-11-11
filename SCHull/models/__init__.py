@@ -13,9 +13,10 @@ LEFTNet        :class:`LEFTNet`    :class:`LEFTNetCHA`
 =============  ==================  ==============================================
 
 The ``*CHA`` models run message passing on the usual radius graph **and** on
-the SCHull graph. Each input batch must provide ``z``, ``pos``, ``batch`` and
-the attributes added by :class:`SCHull.SCHullTransform`
-(``edge_index_hull``, ``edge_attr_hull``, ``posr``, ``posc``).
+the SCHull graph. A batch needs ``z``, ``pos`` and ``batch``. If it also has
+``schull_index`` (from :class:`SCHull.SCHullTransform`), the cached graph is
+used. Otherwise the graph is built on the fly. Datasets preprocessed with
+version 0.1/0.2 (``edge_index_hull``, ``edge_attr_hull``, ``posr``) still work.
 
 All models call ``model(batch)`` and return one prediction per graph, shape
 ``(num_graphs, out_channels)``.

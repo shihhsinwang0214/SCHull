@@ -2,13 +2,14 @@ import torch
 from torch import nn
 from torch.nn import Linear, Embedding
 from torch_geometric.nn.inits import glorot_orthogonal
-from ._compat import radius_graph
-from ._compat import scatter
+from ._inputs import centered_pos, hull_inputs
+from .._compat import radius_graph
+from .._compat import scatter
 from math import sqrt
 from .spherenet_features import dist_emb, angle_emb, torsion_emb
 from .SCHull_features import angle_emb_hull, torsion_emb_hull
 from .leftnetCHA import get_angle_torsion
-from ._compat import in_edges
+from .._compat import in_edges
 from math import pi as PI
 
 
@@ -75,6 +76,9 @@ def xyz_to_dat(pos, edge_index, num_nodes, use_torsion = False):
         b = (torch.cross(plane1, plane2, dim=-1) * pos_ji).sum(dim=-1) / dist_ji 
         torsion1 = torch.atan2(b, a) # -pi to pi
         torsion1[torsion1<=0]+=2*PI # 0 to 2pi
+        # k_n == k_t gives two identical planes: torsion 0 -> 2*pi in exact arithmetic.
+        # Set it explicitly; atan2 of rounding noise made it ~0 or 2*pi at random.
+        torsion1 = torch.where(idx_k_n == idx_k_t, torch.full_like(torsion1, 2 * PI), torsion1)
         torsion = scatter(torsion1,idx_batch_t,reduce='min')
 
         return dist, angle, torsion, i, j, idx_kj, idx_ji
@@ -446,7 +450,7 @@ class SphereNetCHA(torch.nn.Module):
         emb = self.emb(dist, angle, torsion, idx_kj)
         
         # convex hull feature embedding
-        edge_index_hull, edge_attr_hull, r = batch_data.edge_index_hull, batch_data.edge_attr_hull, batch_data.posr
+        edge_index_hull, edge_attr_hull, r = hull_inputs(batch_data)
         # fea1_hull, fea2_hull = self.embhull(r, edge_attr_hull, edge_index_hull)
         dist_hull = edge_attr_hull[:, 0]
         vecs_hull = edge_attr_hull[:, 1:]

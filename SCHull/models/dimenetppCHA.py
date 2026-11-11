@@ -2,10 +2,11 @@ import torch
 from torch import nn
 from torch.nn import Linear, Embedding 
 from torch_geometric.nn.inits import glorot_orthogonal
-from ._compat import radius_graph
-from ._compat import scatter
+from ._inputs import centered_pos, hull_inputs
+from .._compat import radius_graph
+from .._compat import scatter
 from math import sqrt
-from ._compat import in_edges
+from .._compat import in_edges
 from .dimenetpp_features import dist_emb, angle_emb
 from .SCHull_features import angle_emb_hull, torsion_emb_hull
 from .leftnetCHA import get_angle_torsion
@@ -416,7 +417,7 @@ class DimeNetPPCHA(torch.nn.Module):
         emb = self.emb(dist, angle, idx_kj)
         
         # convex hull feature embedding
-        edge_index_hull, edge_attr_hull, r = batch_data.edge_index_hull, batch_data.edge_attr_hull, batch_data.posr
+        edge_index_hull, edge_attr_hull, r = hull_inputs(batch_data)
         # fea1_hull, fea2_hull = self.embhull(r, edge_attr_hull, edge_index_hull)
         dist_hull = edge_attr_hull[:, 0]
         vecs_hull = edge_attr_hull[:, 1:]

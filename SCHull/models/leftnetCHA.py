@@ -4,10 +4,12 @@ from typing import Optional, Tuple
 import torch
 from torch import nn
 from torch.nn import Embedding
-from ._compat import radius_graph
+from ._inputs import centered_pos, hull_inputs
+from .._compat import radius_graph
 from torch_geometric.nn.conv import MessagePassing
-from ._compat import scatter, scatter_min
+from .._compat import scatter, scatter_min
 from .SCHull_features import angle_emb_hull, torsion_emb_hull
+from ._frames import local_frame_angles
 
 def nan_to_num(vec, num=0.0):
     idx = torch.isnan(vec)
@@ -25,95 +27,16 @@ def get_angle_torsion(edge_index,
                       vecs, dist,
                       num_nodes,
                       cutoff=9999):
-    j, i = edge_index
+    """Angles of the SCHull edges in the local frames of their endpoints.
 
-    # Calculate distances.
-    _, argmin0 = scatter_min(dist, i, dim_size=num_nodes)
-    argmin0[argmin0 >= len(i)] = 0
-    n0 = j[argmin0]
-    add = torch.zeros_like(dist).to(dist.device)
-    add[argmin0] = cutoff
-    dist1 = dist + add
-
-    _, argmin1 = scatter_min(dist1, i, dim_size=num_nodes)
-    argmin1[argmin1 >= len(i)] = 0
-    n1 = j[argmin1]
-    # --------------------------------------------------------
-
-    _, argmin0_j = scatter_min(dist, j, dim_size=num_nodes)
-    argmin0_j[argmin0_j >= len(j)] = 0
-    n0_j = i[argmin0_j]
-
-    add_j = torch.zeros_like(dist).to(dist.device)
-    add_j[argmin0_j] = cutoff
-    dist1_j = dist + add_j
-
-    # i[argmin] = range(0, num_nodes)
-    _, argmin1_j = scatter_min(dist1_j, j, dim_size=num_nodes)
-    argmin1_j[argmin1_j >= len(j)] = 0
-    n1_j = i[argmin1_j]
-
-    # ----------------------------------------------------------
-
-    # n0, n1 for i
-    n0 = n0[i]
-    n1 = n1[i]
-
-    # n0, n1 for j
-    n0_j = n0_j[j]
-    n1_j = n1_j[j]
-
-    mask_iref = n0 == j
-    iref = torch.clone(n0)
-    iref[mask_iref] = n1[mask_iref]
-    idx_iref = argmin0[i]
-    idx_iref[mask_iref] = argmin1[i][mask_iref]
-
-    mask_jref = n0_j == i
-    jref = torch.clone(n0_j)
-    jref[mask_jref] = n1_j[mask_jref]
-    idx_jref = argmin0_j[j]
-    idx_jref[mask_jref] = argmin1_j[j][mask_jref]
-
-    pos_ji, pos_in0, pos_in1, pos_iref, pos_jref_j = (
-        vecs,
-        vecs[argmin0][i],
-        vecs[argmin1][i],
-        vecs[idx_iref],
-        vecs[idx_jref]
-    )
-
-    # Calculate angles.
-    a = ((-pos_ji) * pos_in0).sum(dim=-1)
-    b = torch.cross(-pos_ji, pos_in0, dim=-1).norm(dim=-1)
-    theta = torch.atan2(b, a)
-    theta[theta < 0] = theta[theta < 0] + math.pi
-
-    # Calculate torsions.
-    dist_ji = pos_ji.pow(2).sum(dim=-1).sqrt()
-    plane1 = torch.cross(-pos_ji, pos_in0, dim=-1)
-    plane2 = torch.cross(-pos_ji, pos_in1, dim=-1)
-    a = (plane1 * plane2).sum(dim=-1)  # cos_angle * |plane1| * |plane2|
-    b = (torch.cross(plane1, plane2, dim=-1) * pos_ji).sum(dim=-1) / dist_ji
-    phi = torch.atan2(b, a)
-    phi[phi < 0] = phi[phi < 0] + math.pi
-
-    # Calculate right torsions.
-    plane1 = torch.cross(pos_ji, pos_jref_j, dim=-1)
-    plane2 = torch.cross(pos_ji, pos_iref, dim=-1)
-    a = (plane1 * plane2).sum(dim=-1)  # cos_angle * |plane1| * |plane2|
-    b = (torch.cross(plane1, plane2, dim=-1) * pos_ji).sum(dim=-1) / dist_ji
-
-    a[a>=1] = 1 - 1e-12
-
-
-    a[a<=-1] = -1 + 1e-12
-    b[b>=1] = 1 - 1e-12
-    b[b<=-1] = -1 + 1e-12
-
-    tau1 = torch.arccos(a)
-    tau2 = math.pi/2 - torch.arcsin(b)
-
+    Returns ``theta, phi, [tau1, tau2]`` with ``tau1 = arccos(cos tau)`` and
+    ``tau2 = pi/2 - arcsin(sin tau)``. See :mod:`SCHull.models._frames` for
+    the definition and for what changed in version 0.3 (``cutoff`` is unused
+    and kept for backward compatibility).
+    """
+    theta, phi, cos_tau, sin_tau = local_frame_angles(edge_index, vecs, dist, num_nodes)
+    tau1 = torch.arccos(cos_tau)
+    tau2 = math.pi / 2 - torch.arcsin(sin_tau)
     return theta, phi, [tau1, tau2]
 
 ## radial basis function to embed distances
@@ -632,7 +555,7 @@ class LEFTNetCHA(torch.nn.Module):
                 layer.reset_parameters()
 
     def forward(self, batch_data):
-        z, pos, batch = batch_data.z, batch_data.posc, batch_data.batch
+        z, pos, batch = batch_data.z, centered_pos(batch_data), batch_data.batch
         if self.pos_require_grad:
             pos.requires_grad_()
         
@@ -695,7 +618,7 @@ class LEFTNetCHA(torch.nn.Module):
         A_i_j = torch.cat((A_i_j, radial_hidden, radial_emb), dim=-1)
         
         # convex hull feature embedding
-        edge_index_hull, edge_attr_hull, r = batch_data.edge_index_hull, batch_data.edge_attr_hull, batch_data.posr
+        edge_index_hull, edge_attr_hull, r = hull_inputs(batch_data)
         # fea1_hull, fea2_hull = self.embhull(r, edge_attr_hull, edge_index_hull)
         dist_hull = edge_attr_hull[:, 0]
         vecs_hull = edge_attr_hull[:, 1:]

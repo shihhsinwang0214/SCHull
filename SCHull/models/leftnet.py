@@ -6,9 +6,10 @@ import torch
 from torch import nn
 from torch.nn import Embedding
 
-from ._compat import radius_graph
+from .._compat import radius_graph
+from ._inputs import centered_pos
 from torch_geometric.nn.conv import MessagePassing
-from ._compat import scatter
+from .._compat import scatter
 
 def nan_to_num(vec, num=0.0):
     idx = torch.isnan(vec)
@@ -391,7 +392,7 @@ class LEFTNet(torch.nn.Module):
                 layer.reset_parameters()
 
     def forward(self, batch_data):
-        z, pos, batch = batch_data.z, batch_data.posc, batch_data.batch
+        z, pos, batch = batch_data.z, centered_pos(batch_data), batch_data.batch
         if self.pos_require_grad:
             pos.requires_grad_()
         
