@@ -1,0 +1,24 @@
+# Python Development
+psutil
+tqdm
+
+# Machine Learning
+torch==2.5.1+cu124
+pandas
+matplotlib
+wandb
+
+# Graph Learning
+ase
+pyg_lib
+atom3d
+e3nn
+spherical_geometry
+
+# Graph Learning
+pyg_lib
+torch_scatter==2.1.2+pt25cu124
+torch_sparse==0.6.18+pt25cu124
+torch_cluster==1.6.3+pt25cu124
+torch_spline_conv==1.2.2+pt25cu124
+torch_geometric==2.6.1

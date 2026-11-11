@@ -2,7 +2,7 @@
 
 Usage::
 
-    python examples/md17_dataset.py --name aspirin --root data/MD17
+    python experiments/molecules/md17_dataset.py --name aspirin --root data/MD17
 
 or from Python::
 
@@ -10,13 +10,14 @@ or from Python::
     dataset = MD17(root="data/MD17", name="aspirin")
     split = dataset.get_idx_split(len(dataset), train_size=1000, valid_size=1000, seed=42)
 
-Each item has ``z``, ``pos``, ``posc``, ``y`` (energy), ``force`` and the SCHull
-attributes ``edge_index_hull``, ``edge_attr_hull``, ``posr`` expected by the
-``*CHA`` models in :mod:`SCHull.models`.
+Each item has ``z``, ``pos``, ``y`` (energy), ``force`` and the SCHull graph,
+in the form the ``*CHA`` models in :mod:`SCHull.models` read.
 
 ``legacy=True`` (default) reproduces the preprocessing of the paper exactly
 (positions are centered and atoms lying on the centroid are removed).
-``legacy=False`` uses :class:`SCHull.SCHullTransform`, which keeps every atom.
+``legacy=False`` uses :class:`SCHull.SCHullTransform`, which follows App. D of
+the paper (every atom is kept; one on the centroid connects to its nearest
+neighbours).
 
 Requires ``torch_geometric>=2.4`` and ``scikit-learn``.
 """
