@@ -17,7 +17,7 @@ jobs:
         with:
           python-version: ${{ matrix.python-version }}
       - run: pip install . pytest
-      - run: pytest -q tests/test_core.py
+      - run: pytest -q tests/test_geometry.py tests/test_legacy.py
 
   full:
     # PyTorch (CPU) + PyTorch Geometric; no torch_scatter / torch_sparse / torch_cluster

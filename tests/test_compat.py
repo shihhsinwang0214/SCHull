@@ -3,7 +3,7 @@ import pytest
 torch = pytest.importorskip("torch")
 pytest.importorskip("torch_geometric")
 
-from SCHull.models import _compat  # noqa: E402
+from SCHull import _compat  # noqa: E402
 
 
 @pytest.fixture(autouse=True)

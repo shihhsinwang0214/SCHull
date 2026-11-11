@@ -72,22 +72,10 @@ def test_forward_shapes(name):
     assert torch.isfinite(out).all()
 
 
-# These models build local frames from the nearest neighbour of each atom. When
-# that neighbour is the edge's own endpoint, a torsion angle is computed from a
-# zero-length cross product, so its value depends on floating-point rounding
-# (inherited from the DIG implementations of SphereNet/ComENet and reused for
-# the hull features of the *CHA models). Outputs are therefore not exactly
-# invariant. Kept as xfail so the behaviour is documented and tracked.
-FRAME_DEGENERACY = {"SchNetCHA", "DimeNetPPCHA", "SphereNet", "SphereNetCHA",
-                    "ComENet", "ComENetCHA", "LEFTNetCHA"}
-
-
-@pytest.mark.parametrize("name", [
-    pytest.param(n, marks=pytest.mark.xfail(reason="rounding-dependent torsion for degenerate local frames"))
-    if n in FRAME_DEGENERACY else n
-    for n in MODELS
-])
+@pytest.mark.parametrize("name", list(MODELS))
 def test_invariance(name):
+    # Generic geometries in float64. (Exactly symmetric molecules have ties in
+    # "nearest neighbour", which a rotation can break either way.)
     rng = np.random.default_rng(0)
     mols = random_molecules(rng)
     torch.manual_seed(0)
@@ -95,7 +83,18 @@ def test_invariance(name):
     with torch.no_grad():
         out = model(as_batch(mols))
         out_moved = model(as_batch(mols, R=random_rotation(rng), shift=rng.normal(size=3)))
-    torch.testing.assert_close(out_moved, out, atol=1e-6, rtol=1e-6)
+    torch.testing.assert_close(out_moved, out, atol=1e-8, rtol=1e-8)
+
+
+@pytest.mark.parametrize("name", [n for n in MODELS if n.endswith("CHA")])
+def test_without_transform_builds_the_hull_on_the_fly(name):
+    torch.manual_seed(0)
+    model = get_model(name, **MODELS[name]).double().eval()
+    mols = random_molecules(np.random.default_rng(1))
+    cached = as_batch(mols)
+    plain = Batch.from_data_list([Data(z=torch.as_tensor(z), pos=torch.as_tensor(p)) for z, p in mols])
+    with torch.no_grad():
+        torch.testing.assert_close(model(plain), model(cached))
 
 
 @pytest.mark.parametrize("name", ["SchNetCHA", "LEFTNetCHA"])

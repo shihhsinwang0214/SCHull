@@ -6,7 +6,7 @@ pytest.importorskip("torch_geometric")
 
 from torch_geometric.data import Batch, Data  # noqa: E402
 
-from SCHull import SCHullTransform, schull_graph  # noqa: E402
+from SCHull import SCHullTransform, build, schull_graph  # noqa: E402
 from SCHull.molecules import load_molecule  # noqa: E402
 
 
@@ -17,23 +17,25 @@ def make(name):
 
 def test_attributes():
     data = SCHullTransform()(make("aspirin"))
-    g = schull_graph(data.pos)
-    assert torch.equal(data.edge_index_hull, torch.from_numpy(g.edge_index))
-    assert data.edge_attr_hull.shape == (g.num_edges, 4)
-    assert data.edge_attr_hull.dtype == torch.float32
+    g = build(data.pos.double().numpy())
+    assert torch.equal(data.schull_index, torch.from_numpy(g.edge_index))
+    assert data.schull_wing_index.shape == data.schull_index.shape
+    assert data.schull_kind.shape == data.schull_dist.shape == data.schull_dihedral.shape == (g.num_edges,)
+    assert data.schull_dist.dtype == torch.float32
     assert data.posr.shape == (data.num_nodes,)
-    assert torch.allclose(data.posc.mean(0), torch.zeros(3), atol=1e-5)
+    assert "schull_dist" not in SCHullTransform(features=False)(make("aspirin"))
 
 
-def test_keeps_all_atoms():
+def test_keeps_every_atom_and_connects_the_center():
     data = SCHullTransform()(make("methane"))
-    assert data.num_nodes == 5 and data.posr.shape == (5,)
+    assert data.num_nodes == 5
+    assert 0 in data.schull_index                      # App. D
 
 
-def test_batching_offsets_hull_edges():
+def test_batching_offsets():
     t = SCHullTransform()
-    a, b = t(make("water")), t(make("ethanol"))
-    batch = Batch.from_data_list([a, b])
-    assert torch.equal(batch.edge_index_hull[:, : a.edge_index_hull.size(1)], a.edge_index_hull)
-    assert torch.equal(batch.edge_index_hull[:, a.edge_index_hull.size(1):], b.edge_index_hull + a.num_nodes)
-    assert batch.edge_attr_hull.size(0) == batch.edge_index_hull.size(1)
+    mols = [t(make(n)) for n in ["water", "ethanol", "aspirin"]]
+    batch = Batch.from_data_list(mols)
+    ei, wi = schull_graph(batch.pos, batch.batch, return_wing_index=True)
+    assert torch.equal(batch.schull_index, ei)
+    assert torch.equal(batch.schull_wing_index, wi)
