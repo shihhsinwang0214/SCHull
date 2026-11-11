@@ -94,7 +94,7 @@ def _snap(sin, tol):
     return torch.where(sin.abs() < tol, torch.zeros_like(sin), sin)
 
 
-def local_frame_angles(edge_index, vecs, dist, num_nodes, eps=1e-10, snap=1e-9):
+def local_frame_angles(edge_index, vecs, dist, num_nodes, eps=None, snap=None):
     """theta, phi, (cos tau, sin tau) for every edge ``j -> i``.
 
     ``vecs[e]`` is the edge vector the caller uses as ``pos_ji`` (its sign
@@ -102,8 +102,15 @@ def local_frame_angles(edge_index, vecs, dist, num_nodes, eps=1e-10, snap=1e-9):
     Degenerate cases (missing reference, collinear points) give
     ``theta = phi = 0`` and ``tau = 0`` (cos 1, sin 0). Coplanar references
     give a sine of exactly 0 (``snap``), so phi and tau are exactly 0 or pi.
+    ``eps`` (collinearity) and ``snap`` default to 1000 x the machine epsilon
+    of ``vecs.dtype`` (1.2e-4 in float32, 2.2e-13 in float64).
     """
     E = vecs.size(0)
+    # Tolerances follow the floating-point precision: in float32 a cross
+    # product of (nearly) parallel vectors is ~1e-7, not 0.
+    fine = 1e3 * torch.finfo(vecs.dtype).eps
+    eps = fine if eps is None else eps
+    snap = fine if snap is None else snap
     r0, r1, rj = frame_refs(edge_index, dist, num_nodes)
     pos_ji = vecs
     pos_i0, has0 = _gather(vecs, r0, E)
