@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import numpy as np
 
-from .core import schull_graph
+from .geometry import build
 
 __all__ = ["plot_molecule", "plot_sphere"]
 
@@ -55,12 +55,12 @@ def plot_molecule(pos, z=None, graph=None, ax=None, title="SCHull edges", edge_c
     ----------
     pos : (N, 3) array
     z : (N,) atomic numbers, optional (used for colours)
-    graph : SCHullGraph, optional. Computed with :func:`schull_graph` if omitted.
+    graph : SCHullGraph, optional. Computed with :func:`SCHull.build` if omitted.
     ax : matplotlib 3D axes, optional
     elev, azim : viewing angles passed to ``ax.view_init``
     """
     pos = np.asarray(pos, dtype=float)
-    graph = schull_graph(pos) if graph is None else graph
+    graph = build(pos) if graph is None else graph
     ax = _axes3d(ax)
     for a, b in _undirected(graph.edge_index).T:
         ax.plot(*pos[[a, b]].T, color=edge_color, lw=1.2, alpha=0.8)
@@ -73,13 +73,14 @@ def plot_molecule(pos, z=None, graph=None, ax=None, title="SCHull edges", edge_c
 
 
 def plot_sphere(pos, z=None, graph=None, ax=None, title="Directions on the unit sphere",
-                edge_color=_EDGE_COLOR, tol=1e-2, elev=None, azim=None):
-    """Draw the unit-sphere projection and its convex hull edges."""
+                edge_color=_EDGE_COLOR, elev=None, azim=None):
+    """Draw the unit-sphere projection and its hull edges (center points are left out)."""
     pos = np.asarray(pos, dtype=float)
-    graph = schull_graph(pos, tol=tol) if graph is None else graph
+    graph = build(pos) if graph is None else graph
     ax = _axes3d(ax)
     centered = pos - pos.mean(0)
-    on = graph.radial > tol
+    on = np.ones(len(pos), bool)
+    on[graph.info["center"]] = False
     u = np.zeros_like(centered)
     u[on] = centered[on] / graph.radial[on, None]
 
@@ -87,7 +88,8 @@ def plot_sphere(pos, z=None, graph=None, ax=None, title="Directions on the unit 
     ax.plot_wireframe(np.sin(t) * np.cos(p), np.sin(t) * np.sin(p), np.cos(t),
                       color="#b0afa8", lw=0.3, alpha=0.5)
     for a, b in _undirected(graph.edge_index).T:
-        ax.plot(*u[[a, b]].T, color=edge_color, lw=1.2)
+        if on[a] and on[b]:
+            ax.plot(*u[[a, b]].T, color=edge_color, lw=1.2)
     z = np.zeros(len(pos), dtype=int) if z is None else np.asarray(z)
     colors = [_ELEMENT_COLORS.get(int(k), "#8c8c8c") for k in z[on]]
     ax.scatter(*u[on].T, c=colors, s=45, edgecolors="#0b0b0b", linewidths=0.6, depthshade=False)
