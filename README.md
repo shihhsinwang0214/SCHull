@@ -204,4 +204,4 @@ pytest
 ```
 
 Questions or bugs: please [open an issue](https://github.com/shihhsinwang0214/SCHull/issues)
-or email `新的email`. Released under the [MIT License](LICENSE).
+or email `shwang@csie.ntu.edu.tw`. Released under the [MIT License](LICENSE).
